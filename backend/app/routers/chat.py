@@ -95,6 +95,29 @@ def _save_assistant_message(
         db.close()
 
 
+MAX_TOOL_ROUNDS = 3
+
+
+def _accumulate_tool_calls(
+    acc: dict[int, dict[str, Any]], deltas: list[dict[str, Any]]
+) -> None:
+    for tc in deltas:
+        index = int(tc.get("index", 0))
+        entry = acc.setdefault(
+            index,
+            {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+        )
+        if tc.get("id"):
+            entry["id"] = tc["id"]
+        if tc.get("type"):
+            entry["type"] = tc["type"]
+        fn = tc.get("function") or {}
+        if fn.get("name") and not entry["function"]["name"]:
+            entry["function"]["name"] = fn["name"]
+        if fn.get("arguments"):
+            entry["function"]["arguments"] += fn["arguments"]
+
+
 async def _stream_answer(
     conversation_id: int,
     upstream_messages: list[dict[str, Any]],
@@ -105,9 +128,23 @@ async def _stream_answer(
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
     server_tool_calls: list[Any] | None = None
-    annotations: list[Any] | None = None
+    annotations: list[Any] = []
     error_message: str | None = None
     saved: dict[str, Any] | None = None
+    round_messages = list(upstream_messages)
+
+    def add_annotation(title: str, url: str) -> None:
+        if not url:
+            return
+        for item in annotations:
+            if (
+                isinstance(item, dict)
+                and item.get("url_citation", {}).get("url") == url
+            ):
+                return
+        annotations.append(
+            {"type": "url_citation", "url_citation": {"title": title, "url": url}}
+        )
 
     def persist() -> dict[str, Any] | None:
         try:
@@ -117,33 +154,74 @@ async def _stream_answer(
                 "".join(reasoning_parts),
                 model,
                 server_tool_calls,
-                annotations,
+                annotations or None,
             )
         except Exception:  # noqa: BLE001
             logger.exception("保存助手消息失败")
             return None
 
     try:
-        async for chunk in deepseek.stream_chat(
-            model, upstream_messages, thinking, web_search
-        ):
-            choices = chunk.get("choices") or []
-            if not choices:
-                continue
-            choice = choices[0]
-            delta = choice.get("delta") or {}
-            reasoning = delta.get("reasoning_content")
-            if reasoning:
-                reasoning_parts.append(reasoning)
-                yield sse({"type": "reasoning", "delta": reasoning})
-            content = delta.get("content")
-            if content:
-                content_parts.append(content)
-                yield sse({"type": "content", "delta": content})
-            if delta.get("annotations"):
-                annotations = delta["annotations"]
-            if delta.get("server_tool_calls"):
-                server_tool_calls = delta["server_tool_calls"]
+        for _ in range(MAX_TOOL_ROUNDS):
+            tool_calls_acc: dict[int, dict[str, Any]] = {}
+            finish_reason: str | None = None
+            async for chunk in deepseek.stream_chat(
+                model, round_messages, thinking, web_search
+            ):
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                choice = choices[0]
+                delta = choice.get("delta") or {}
+                reasoning = delta.get("reasoning_content")
+                if reasoning:
+                    reasoning_parts.append(reasoning)
+                    yield sse({"type": "reasoning", "delta": reasoning})
+                content = delta.get("content")
+                if content:
+                    content_parts.append(content)
+                    yield sse({"type": "content", "delta": content})
+                if delta.get("annotations"):
+                    annotations.extend(delta["annotations"])
+                if delta.get("server_tool_calls"):
+                    server_tool_calls = delta["server_tool_calls"]
+                if delta.get("tool_calls"):
+                    _accumulate_tool_calls(tool_calls_acc, delta["tool_calls"])
+                if choice.get("finish_reason"):
+                    finish_reason = choice["finish_reason"]
+
+            tool_calls = [tool_calls_acc[i] for i in sorted(tool_calls_acc)]
+            if not (web_search and finish_reason == "tool_calls" and tool_calls):
+                break
+
+            round_messages.append(
+                {"role": "assistant", "content": "", "tool_calls": tool_calls}
+            )
+            for call in tool_calls:
+                fn_name = call["function"]["name"]
+                try:
+                    args = json.loads(call["function"]["arguments"] or "{}")
+                except json.JSONDecodeError:
+                    args = {}
+                query = str(args.get("query") or "").strip()
+                yield sse({"type": "search", "query": query})
+                results: list[dict[str, str]] = []
+                if fn_name == "web_search" and query:
+                    try:
+                        results = await deepseek.web_search(query)
+                    except Exception:  # noqa: BLE001
+                        logger.exception("联网搜索失败")
+                for item in results:
+                    add_annotation(item.get("title", ""), item.get("url", ""))
+                tool_payload: dict[str, Any] = {"query": query, "results": results}
+                if not results:
+                    tool_payload["note"] = "未搜索到相关结果，请基于已有知识谨慎回答"
+                round_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call["id"],
+                        "content": json.dumps(tool_payload, ensure_ascii=False),
+                    }
+                )
     except asyncio.CancelledError:
         saved = persist()
         raise
@@ -153,7 +231,7 @@ async def _stream_answer(
     except DeepSeekError as exc:
         error_message = str(exc)
     except httpx.HTTPError as exc:
-        error_message = f"调用 DeepSeek 服务失败：{exc}"
+        error_message = f"调用模型服务失败：{exc}"
     except Exception as exc:  # noqa: BLE001
         logger.exception("流式对话异常")
         error_message = f"服务器内部错误：{exc}"

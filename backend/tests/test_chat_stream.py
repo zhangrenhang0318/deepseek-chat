@@ -50,19 +50,52 @@ def test_build_payload_thinking_and_tools():
         thinking=True,
         web_search=True,
     )
-    assert payload["model"] == "deepseek-v4-pro"
+    assert payload["model"] == deepseek.get_settings().deepseek_pro_model
     assert payload["stream"] is True
     assert payload["thinking"] == {"type": "enabled"}
-    assert payload["tools"] == [
-        {"type": "deepseek_web_search"},
-        {"type": "deepseek_read_url"},
-    ]
+    assert payload["tools"] == [deepseek.WEB_SEARCH_TOOL]
 
     payload_off = deepseek.build_payload(
         "deepseek-flash", [], thinking=False, web_search=False
     )
+    assert payload_off["model"] == deepseek.get_settings().deepseek_flash_model
     assert payload_off["thinking"] == {"type": "disabled"}
     assert "tools" not in payload_off
+
+
+def test_model_credentials_mapping(monkeypatch):
+    settings = deepseek.get_settings()
+    monkeypatch.setattr(settings, "deepseek_flash_model", "flash-upstream")
+    monkeypatch.setattr(settings, "deepseek_pro_model", "pro-upstream")
+    monkeypatch.setattr(settings, "deepseek_flash_api_key", "flash-key")
+    monkeypatch.setattr(settings, "deepseek_pro_api_key", "pro-key")
+    monkeypatch.setattr(settings, "deepseek_api_key", "fallback-key")
+    assert settings.model_credentials("deepseek-flash") == (
+        "flash-upstream",
+        "flash-key",
+    )
+    assert settings.model_credentials("deepseek-v4-pro") == ("pro-upstream", "pro-key")
+    monkeypatch.setattr(settings, "deepseek_pro_api_key", "")
+    assert settings.model_credentials("deepseek-v4-pro") == (
+        "pro-upstream",
+        "fallback-key",
+    )
+
+
+def test_parse_bing_rss():
+    xml = (
+        '<?xml version="1.0"?><rss><channel>'
+        "<item><title>A &amp; B</title><link>https://a.example</link>"
+        "<description>&lt;b&gt;摘要&lt;/b&gt; 内容</description></item>"
+        "<item><title>Second</title><link>https://b.example</link>"
+        "<description>desc</description></item>"
+        "</channel></rss>"
+    )
+    items = deepseek._parse_bing_rss(xml, limit=1)
+    assert items == [
+        {"title": "A & B", "url": "https://a.example", "snippet": "摘要 内容"}
+    ]
+    assert deepseek._parse_bing_rss("not xml") == []
 
 
 def test_send_message_streams_content_and_persists(client, auth_headers, monkeypatch):
@@ -382,3 +415,100 @@ def test_balance_endpoint_error(client, auth_headers, monkeypatch):
 
 def test_balance_requires_auth(client):
     assert client.get("/api/balance").status_code == 401
+
+
+def test_web_search_tool_call_loop(client, auth_headers, monkeypatch):
+    calls = []
+
+    async def fake_stream(model, messages, thinking, web_search):
+        calls.append([dict(m) for m in messages])
+        if len(calls) == 1:
+            yield _chunk(
+                {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "web_search", "arguments": ""},
+                        }
+                    ],
+                }
+            )
+            yield _chunk(
+                {
+                    "tool_calls": [
+                        {"index": 0, "function": {"arguments": '{"query": "北京天气"}'}}
+                    ]
+                }
+            )
+            yield _chunk({}, finish_reason="tool_calls")
+        else:
+            yield _chunk({"content": "根据搜索结果，北京今天晴。"})
+            yield _chunk({}, finish_reason="stop")
+
+    async def fake_search(query, limit=5):
+        assert query == "北京天气"
+        return [
+            {"title": "北京天气", "url": "https://weather.example.com", "snippet": "晴"}
+        ]
+
+    monkeypatch.setattr("app.deepseek.stream_chat", fake_stream)
+    monkeypatch.setattr("app.deepseek.web_search", fake_search)
+
+    conv_id = _new_conversation(client, auth_headers)
+    events = _read_sse(
+        client,
+        f"/api/conversations/{conv_id}/messages",
+        {
+            "content": "北京天气",
+            "model": "deepseek-flash",
+            "thinking": False,
+            "web_search": True,
+        },
+        auth_headers,
+    )
+    search_events = [e for e in events if e["type"] == "search"]
+    assert search_events == [{"type": "search", "query": "北京天气"}]
+    done = events[-1]["message"]
+    assert done["content"] == "根据搜索结果，北京今天晴。"
+    assert (
+        done["annotations"][0]["url_citation"]["url"] == "https://weather.example.com"
+    )
+
+    assert len(calls) == 2
+    second = calls[1]
+    assert second[-2]["role"] == "assistant"
+    assert second[-2]["tool_calls"][0]["id"] == "call_1"
+    assert second[-1]["role"] == "tool"
+    assert second[-1]["tool_call_id"] == "call_1"
+    assert "北京天气" in second[-1]["content"]
+
+
+def test_web_search_without_tool_call_finishes_in_one_round(
+    client, auth_headers, monkeypatch
+):
+    calls = []
+
+    async def fake_stream(model, messages, thinking, web_search):
+        calls.append(1)
+        yield _chunk({"content": "直接回答"})
+        yield _chunk({}, finish_reason="stop")
+
+    monkeypatch.setattr("app.deepseek.stream_chat", fake_stream)
+    conv_id = _new_conversation(client, auth_headers)
+    events = _read_sse(
+        client,
+        f"/api/conversations/{conv_id}/messages",
+        {
+            "content": "你好",
+            "model": "deepseek-flash",
+            "thinking": False,
+            "web_search": True,
+        },
+        auth_headers,
+    )
+    assert len(calls) == 1
+    assert not any(e["type"] == "search" for e in events)
+    assert events[-1]["message"]["content"] == "直接回答"

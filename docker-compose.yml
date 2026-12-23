@@ -34,7 +34,12 @@ services:
     environment:
       DATABASE_URL: mysql+pymysql://${MYSQL_USER:-deepseek}:${MYSQL_PASSWORD:-deepseek123}@db:3306/${MYSQL_DATABASE:-deepseek_chat}?charset=utf8mb4
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
-      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
+      DEEPSEEK_FLASH_API_KEY: ${DEEPSEEK_FLASH_API_KEY:-}
+      DEEPSEEK_FLASH_MODEL: ${DEEPSEEK_FLASH_MODEL:-deepseek-v4-1-flash-261214}
+      DEEPSEEK_PRO_API_KEY: ${DEEPSEEK_PRO_API_KEY:-}
+      DEEPSEEK_PRO_MODEL: ${DEEPSEEK_PRO_MODEL:-deepseek-v4-pro-ga-260813}
+      SEARCH_BASE_URL: ${SEARCH_BASE_URL:-https://cn.bing.com/search}
       JWT_SECRET: ${JWT_SECRET:-please-change-me-in-env-at-least-32-bytes}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
     ports:
