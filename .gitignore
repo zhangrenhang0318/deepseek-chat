@@ -1,0 +1,21 @@
+# 依赖与构建产物
+node_modules/
+dist/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# 环境变量与密钥
+.env
+*.local
+!.env.example
+
+# 日志与临时文件
+*.log
+.DS_Store
+Thumbs.db
+coverage/
+htmlcov/
