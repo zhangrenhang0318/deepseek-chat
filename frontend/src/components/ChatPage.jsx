@@ -156,6 +156,11 @@ export default function ChatPage({ user, onLogout }) {
             }));
           } else if (ev.type === 'content') {
             updateAssistant((m) => ({ ...m, content: (m.content || '') + ev.delta }));
+          } else if (ev.type === 'search') {
+            updateAssistant((m) => ({
+              ...m,
+              search_queries: [...(m.search_queries || []), ev.query],
+            }));
           } else if (ev.type === 'error') {
             updateAssistant((m) => ({ ...m, error: ev.message, pending: false }));
           } else if (ev.type === 'done') {

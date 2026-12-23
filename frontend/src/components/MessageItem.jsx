@@ -67,7 +67,8 @@ export default function MessageItem({ message, isLastAssistant, onRegenerate, st
   const pending = Boolean(message.pending);
   const hasReasoning = Boolean(message.reasoning_content);
   const showThinking = hasReasoning || (pending && message.thinking);
-  const showSearching = pending && message.web_search && !message.content;
+  const searchQueries = message.search_queries || [];
+  const showSearching = pending && (searchQueries.length > 0 || message.web_search) && !message.content;
   const annotations = message.annotations || [];
 
   const handleCopy = async () => {
@@ -96,7 +97,11 @@ export default function MessageItem({ message, isLastAssistant, onRegenerate, st
         {showSearching && (
           <div className="search-status">
             <GlobeIcon size={14} />
-            <span>正在联网搜索…</span>
+            <span>
+              {searchQueries.length > 0
+                ? `正在联网搜索：${searchQueries.join('、')}`
+                : '正在联网搜索…'}
+            </span>
           </div>
         )}
 
