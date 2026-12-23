@@ -1,19 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api, clearAuth, getStoredUser, getToken, setStoredUser } from './api.js';
 import AuthPage from './components/AuthPage.jsx';
+import ChatPage from './components/ChatPage.jsx';
 
 export default function App() {
   const [user, setUser] = useState(() => (getToken() ? getStoredUser() : null));
   const [booting, setBooting] = useState(() => Boolean(getToken()));
 
+  const handleLogout = useCallback(() => {
+    clearAuth();
+    setUser(null);
+  }, []);
+
   useEffect(() => {
-    const onExpired = () => {
-      clearAuth();
-      setUser(null);
-    };
+    const onExpired = () => handleLogout();
     window.addEventListener('auth:expired', onExpired);
     return () => window.removeEventListener('auth:expired', onExpired);
-  }, []);
+  }, [handleLogout]);
 
   useEffect(() => {
     if (!getToken()) {
@@ -41,18 +44,5 @@ export default function App() {
     return <AuthPage onAuth={setUser} />;
   }
 
-  return (
-    <div className="chat-placeholder">
-      <div>已登录：{user.username}</div>
-      <button
-        className="auth-submit"
-        onClick={() => {
-          clearAuth();
-          setUser(null);
-        }}
-      >
-        退出登录
-      </button>
-    </div>
-  );
+  return <ChatPage user={user} onLogout={handleLogout} />;
 }
