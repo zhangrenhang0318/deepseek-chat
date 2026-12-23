@@ -1,0 +1,384 @@
+import json
+
+import pytest
+
+from app import deepseek
+from app.deepseek import DeepSeekError
+
+
+def _chunk(delta=None, finish_reason=None):
+    return {"choices": [{"delta": delta or {}, "finish_reason": finish_reason}]}
+
+
+def _fake_stream(chunks, captured=None, error=None):
+    async def _gen(model, messages, thinking, web_search):
+        if captured is not None:
+            captured.update(
+                model=model, messages=messages, thinking=thinking, web_search=web_search
+            )
+        if error is not None:
+            raise error
+        for chunk in chunks:
+            yield chunk
+
+    return _gen
+
+
+def _read_sse(client, url, payload, headers):
+    events = []
+    with client.stream("POST", url, json=payload, headers=headers) as resp:
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/event-stream")
+        for line in resp.iter_lines():
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            events.append(json.loads(data))
+    return events
+
+
+def _new_conversation(client, headers):
+    return client.post("/api/conversations", json={}, headers=headers).json()["id"]
+
+
+def test_build_payload_thinking_and_tools():
+    payload = deepseek.build_payload(
+        "deepseek-v4-pro",
+        [{"role": "user", "content": "hi"}],
+        thinking=True,
+        web_search=True,
+    )
+    assert payload["model"] == "deepseek-v4-pro"
+    assert payload["stream"] is True
+    assert payload["thinking"] == {"type": "enabled"}
+    assert payload["tools"] == [
+        {"type": "deepseek_web_search"},
+        {"type": "deepseek_read_url"},
+    ]
+
+    payload_off = deepseek.build_payload(
+        "deepseek-flash", [], thinking=False, web_search=False
+    )
+    assert payload_off["thinking"] == {"type": "disabled"}
+    assert "tools" not in payload_off
+
+
+def test_send_message_streams_content_and_persists(client, auth_headers, monkeypatch):
+    captured = {}
+    monkeypatch.setattr(
+        "app.deepseek.stream_chat",
+        _fake_stream(
+            [
+                _chunk({"role": "assistant", "content": ""}),
+                _chunk({"content": "你好"}),
+                _chunk({"content": "，世界"}),
+                _chunk({"content": "", "finish_reason": "stop"}),
+            ],
+            captured,
+        ),
+    )
+    conv_id = _new_conversation(client, auth_headers)
+    events = _read_sse(
+        client,
+        f"/api/conversations/{conv_id}/messages",
+        {
+            "content": "打个招呼吧",
+            "model": "deepseek-flash",
+            "thinking": False,
+            "web_search": False,
+        },
+        auth_headers,
+    )
+
+    types = [e["type"] for e in events]
+    assert types == ["title", "content", "content", "done"]
+    assert "".join(e["delta"] for e in events if e["type"] == "content") == "你好，世界"
+    done = events[-1]["message"]
+    assert done["role"] == "assistant"
+    assert done["content"] == "你好，世界"
+    assert done["model"] == "deepseek-flash"
+
+    assert captured["model"] == "deepseek-flash"
+    assert captured["thinking"] is False
+    assert captured["web_search"] is False
+    assert captured["messages"] == [{"role": "user", "content": "打个招呼吧"}]
+
+    detail = client.get(f"/api/conversations/{conv_id}", headers=auth_headers).json()
+    assert [m["role"] for m in detail["messages"]] == ["user", "assistant"]
+    assert detail["conversation"]["title"] == "打个招呼吧"
+
+
+def test_deep_thinking_streams_reasoning_and_saves_it(
+    client, auth_headers, monkeypatch
+):
+    captured = {}
+    monkeypatch.setattr(
+        "app.deepseek.stream_chat",
+        _fake_stream(
+            [
+                _chunk({"reasoning_content": "先想"}),
+                _chunk({"reasoning_content": "一想"}),
+                _chunk({"content": "答案"}),
+            ],
+            captured,
+        ),
+    )
+    conv_id = _new_conversation(client, auth_headers)
+    events = _read_sse(
+        client,
+        f"/api/conversations/{conv_id}/messages",
+        {
+            "content": "1+1",
+            "model": "deepseek-flash",
+            "thinking": True,
+            "web_search": False,
+        },
+        auth_headers,
+    )
+    assert captured["thinking"] is True
+    assert [e["type"] for e in events if e["type"] in ("reasoning", "content")] == [
+        "reasoning",
+        "reasoning",
+        "content",
+    ]
+    done = events[-1]["message"]
+    assert done["reasoning_content"] == "先想一想"
+    assert done["content"] == "答案"
+
+    detail = client.get(f"/api/conversations/{conv_id}", headers=auth_headers).json()
+    assert detail["messages"][1]["reasoning_content"] == "先想一想"
+
+
+def test_web_search_passes_tools_and_saves_extra(client, auth_headers, monkeypatch):
+    captured = {}
+    tool_calls = [{"index": 0, "calls": [{"id": "c1", "type": "deepseek_web_search"}]}]
+    annotations = [
+        {"type": "url_citation", "url_citation": {"url": "https://example.com"}}
+    ]
+    monkeypatch.setattr(
+        "app.deepseek.stream_chat",
+        _fake_stream(
+            [
+                _chunk({"content": "根据搜索"}),
+                _chunk(
+                    {
+                        "content": "结果",
+                        "annotations": annotations,
+                        "server_tool_calls": tool_calls,
+                    }
+                ),
+            ],
+            captured,
+        ),
+    )
+    conv_id = _new_conversation(client, auth_headers)
+    events = _read_sse(
+        client,
+        f"/api/conversations/{conv_id}/messages",
+        {
+            "content": "今天新闻",
+            "model": "deepseek-flash",
+            "thinking": False,
+            "web_search": True,
+        },
+        auth_headers,
+    )
+    assert captured["web_search"] is True
+    done = events[-1]["message"]
+    assert done["server_tool_calls"] == tool_calls
+    assert done["annotations"] == annotations
+
+    detail = client.get(f"/api/conversations/{conv_id}", headers=auth_headers).json()
+    assert detail["messages"][1]["server_tool_calls"] == tool_calls
+
+
+def test_multi_turn_sends_history_with_reasoning_and_tool_calls(
+    client, auth_headers, monkeypatch
+):
+    tool_calls = [{"index": 0, "calls": []}]
+    captured = {}
+    monkeypatch.setattr(
+        "app.deepseek.stream_chat",
+        _fake_stream(
+            [
+                _chunk({"reasoning_content": "思考"}),
+                _chunk({"content": "第一答"}),
+                _chunk({"server_tool_calls": tool_calls}),
+            ],
+            captured,
+        ),
+    )
+    conv_id = _new_conversation(client, auth_headers)
+    _read_sse(
+        client,
+        f"/api/conversations/{conv_id}/messages",
+        {
+            "content": "第一问",
+            "model": "deepseek-flash",
+            "thinking": True,
+            "web_search": True,
+        },
+        auth_headers,
+    )
+    captured.clear()
+    monkeypatch.setattr(
+        "app.deepseek.stream_chat",
+        _fake_stream([_chunk({"content": "第二答"})], captured),
+    )
+    _read_sse(
+        client,
+        f"/api/conversations/{conv_id}/messages",
+        {
+            "content": "第二问",
+            "model": "deepseek-v4-pro",
+            "thinking": True,
+            "web_search": True,
+        },
+        auth_headers,
+    )
+    assert captured["model"] == "deepseek-v4-pro"
+    assert captured["messages"] == [
+        {"role": "user", "content": "第一问"},
+        {
+            "role": "assistant",
+            "content": "第一答",
+            "reasoning_content": "思考",
+            "server_tool_calls": tool_calls,
+        },
+        {"role": "user", "content": "第二问"},
+    ]
+
+
+def test_upstream_error_emits_error_event(client, auth_headers, monkeypatch):
+    monkeypatch.setattr(
+        "app.deepseek.stream_chat",
+        _fake_stream([], error=DeepSeekError("DeepSeek API 错误（401）：invalid key")),
+    )
+    conv_id = _new_conversation(client, auth_headers)
+    events = _read_sse(
+        client,
+        f"/api/conversations/{conv_id}/messages",
+        {
+            "content": "hi",
+            "model": "deepseek-flash",
+            "thinking": False,
+            "web_search": False,
+        },
+        auth_headers,
+    )
+    assert [e["type"] for e in events] == ["title", "error"]
+    assert "401" in events[1]["message"]
+    detail = client.get(f"/api/conversations/{conv_id}", headers=auth_headers).json()
+    assert [m["role"] for m in detail["messages"]] == ["user"]
+
+
+def test_regenerate_replaces_last_assistant_message(client, auth_headers, monkeypatch):
+    monkeypatch.setattr(
+        "app.deepseek.stream_chat",
+        _fake_stream([_chunk({"content": "旧答案"})]),
+    )
+    conv_id = _new_conversation(client, auth_headers)
+    _read_sse(
+        client,
+        f"/api/conversations/{conv_id}/messages",
+        {
+            "content": "问题",
+            "model": "deepseek-flash",
+            "thinking": False,
+            "web_search": False,
+        },
+        auth_headers,
+    )
+    captured = {}
+    monkeypatch.setattr(
+        "app.deepseek.stream_chat",
+        _fake_stream([_chunk({"content": "新答案"})], captured),
+    )
+    events = _read_sse(
+        client,
+        f"/api/conversations/{conv_id}/regenerate",
+        {"model": "deepseek-v4-pro", "thinking": False, "web_search": False},
+        auth_headers,
+    )
+    assert events[-1]["type"] == "done"
+    assert events[-1]["message"]["content"] == "新答案"
+    assert captured["messages"] == [{"role": "user", "content": "问题"}]
+    detail = client.get(f"/api/conversations/{conv_id}", headers=auth_headers).json()
+    assert [(m["role"], m["content"]) for m in detail["messages"]] == [
+        ("user", "问题"),
+        ("assistant", "新答案"),
+    ]
+
+
+def test_regenerate_without_user_message_returns_400(client, auth_headers):
+    conv_id = _new_conversation(client, auth_headers)
+    resp = client.post(
+        f"/api/conversations/{conv_id}/regenerate",
+        json={"model": "deepseek-flash", "thinking": False, "web_search": False},
+        headers=auth_headers,
+    )
+    assert resp.status_code == 400
+
+
+def test_invalid_model_rejected(client, auth_headers):
+    conv_id = _new_conversation(client, auth_headers)
+    resp = client.post(
+        f"/api/conversations/{conv_id}/messages",
+        json={
+            "content": "hi",
+            "model": "gpt-4",
+            "thinking": False,
+            "web_search": False,
+        },
+        headers=auth_headers,
+    )
+    assert resp.status_code == 422
+
+
+def test_send_message_requires_ownership(client, auth_headers):
+    conv_id = _new_conversation(client, auth_headers)
+    other = client.post(
+        "/api/auth/register", json={"username": "other", "password": "secret123"}
+    )
+    other_headers = {"Authorization": f"Bearer {other.json()['access_token']}"}
+    resp = client.post(
+        f"/api/conversations/{conv_id}/messages",
+        json={
+            "content": "hi",
+            "model": "deepseek-flash",
+            "thinking": False,
+            "web_search": False,
+        },
+        headers=other_headers,
+    )
+    assert resp.status_code == 404
+
+
+def test_balance_endpoint(client, auth_headers, monkeypatch):
+    async def fake_balance():
+        return {"currency": "CNY", "total_balance": "11.87", "is_available": True}
+
+    monkeypatch.setattr("app.deepseek.get_balance", fake_balance)
+    resp = client.get("/api/balance", headers=auth_headers)
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "currency": "CNY",
+        "total_balance": "11.87",
+        "is_available": True,
+    }
+
+
+def test_balance_endpoint_error(client, auth_headers, monkeypatch):
+    async def fake_balance():
+        raise DeepSeekError("bad key")
+
+    monkeypatch.setattr("app.deepseek.get_balance", fake_balance)
+    resp = client.get("/api/balance", headers=auth_headers)
+    assert resp.status_code == 502
+    assert "bad key" in resp.json()["detail"]
+
+
+def test_balance_requires_auth(client):
+    assert client.get("/api/balance").status_code == 401
