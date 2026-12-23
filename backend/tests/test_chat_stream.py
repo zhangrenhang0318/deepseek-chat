@@ -65,18 +65,28 @@ def test_build_payload_thinking_and_tools():
 
 def test_model_credentials_mapping(monkeypatch):
     settings = deepseek.get_settings()
+    monkeypatch.setattr(
+        settings, "deepseek_flash_base_url", "https://ark.example/api/v3"
+    )
+    monkeypatch.setattr(settings, "deepseek_pro_base_url", "https://api.deepseek.com")
     monkeypatch.setattr(settings, "deepseek_flash_model", "flash-upstream")
     monkeypatch.setattr(settings, "deepseek_pro_model", "pro-upstream")
     monkeypatch.setattr(settings, "deepseek_flash_api_key", "flash-key")
     monkeypatch.setattr(settings, "deepseek_pro_api_key", "pro-key")
     monkeypatch.setattr(settings, "deepseek_api_key", "fallback-key")
     assert settings.model_credentials("deepseek-flash") == (
+        "https://ark.example/api/v3",
         "flash-upstream",
         "flash-key",
     )
-    assert settings.model_credentials("deepseek-v4-pro") == ("pro-upstream", "pro-key")
+    assert settings.model_credentials("deepseek-v4-pro") == (
+        "https://api.deepseek.com",
+        "pro-upstream",
+        "pro-key",
+    )
     monkeypatch.setattr(settings, "deepseek_pro_api_key", "")
     assert settings.model_credentials("deepseek-v4-pro") == (
+        "https://api.deepseek.com",
         "pro-upstream",
         "fallback-key",
     )
