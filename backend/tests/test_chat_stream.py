@@ -403,14 +403,14 @@ def test_balance_endpoint(client, auth_headers, monkeypatch):
     }
 
 
-def test_balance_endpoint_error(client, auth_headers, monkeypatch):
+def test_balance_endpoint_error_returns_null(client, auth_headers, monkeypatch):
     async def fake_balance():
         raise DeepSeekError("bad key")
 
     monkeypatch.setattr("app.deepseek.get_balance", fake_balance)
     resp = client.get("/api/balance", headers=auth_headers)
-    assert resp.status_code == 502
-    assert "bad key" in resp.json()["detail"]
+    assert resp.status_code == 200
+    assert resp.json() is None
 
 
 def test_balance_requires_auth(client):
@@ -512,3 +512,13 @@ def test_web_search_without_tool_call_finishes_in_one_round(
     assert len(calls) == 1
     assert not any(e["type"] == "search" for e in events)
     assert events[-1]["message"]["content"] == "直接回答"
+
+
+def test_balance_unsupported_returns_null(client, auth_headers, monkeypatch):
+    async def fake_balance():
+        raise DeepSeekError("模型服务错误（404）")
+
+    monkeypatch.setattr("app.deepseek.get_balance", fake_balance)
+    resp = client.get("/api/balance", headers=auth_headers)
+    assert resp.status_code == 200
+    assert resp.json() is None

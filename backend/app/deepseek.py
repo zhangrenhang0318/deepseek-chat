@@ -1,3 +1,4 @@
+import asyncio
 import html
 import json
 import re
@@ -97,25 +98,38 @@ async def stream_chat(
         raise DeepSeekError("服务端未配置该模型的 API Key")
     payload = build_payload(model, messages, thinking, web_search)
     timeout = httpx.Timeout(connect=15.0, read=300.0, write=30.0, pool=15.0)
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        async with client.stream(
-            "POST", _url("/chat/completions"), json=payload, headers=_headers(api_key)
-        ) as resp:
-            if resp.status_code != 200:
-                body = await resp.aread()
-                raise DeepSeekError(_extract_error(resp.status_code, body))
-            async for line in resp.aiter_lines():
-                if not line or not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    break
-                try:
-                    chunk = json.loads(data)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(chunk, dict):
-                    yield chunk
+    # 容器内 DNS 偶发抖动时，在尚未产出任何内容前重试建立连接
+    for attempt in range(3):
+        started = False
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                async with client.stream(
+                    "POST",
+                    _url("/chat/completions"),
+                    json=payload,
+                    headers=_headers(api_key),
+                ) as resp:
+                    if resp.status_code != 200:
+                        body = await resp.aread()
+                        raise DeepSeekError(_extract_error(resp.status_code, body))
+                    async for line in resp.aiter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if data == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data)
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(chunk, dict):
+                            started = True
+                            yield chunk
+            return
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            if started or attempt == 2:
+                raise
+            await asyncio.sleep(0.8 * (attempt + 1))
 
 
 def _parse_bing_rss(xml_text: str, limit: int = 5) -> list[dict[str, str]]:
@@ -140,14 +154,22 @@ async def web_search(query: str, limit: int = 5) -> list[dict[str, str]]:
     """通过必应 RSS 执行联网搜索，返回标题/链接/摘要列表。"""
     settings = get_settings()
     headers = {"User-Agent": USER_AGENT, "Accept-Language": "zh-CN,zh;q=0.9"}
-    async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-        resp = await client.get(
-            settings.search_base_url,
-            params={"q": query, "format": "rss"},
-            headers=headers,
-        )
-    if resp.status_code != 200:
-        raise DeepSeekError(f"联网搜索失败（{resp.status_code}）")
+    resp: httpx.Response | None = None
+    for attempt in range(3):
+        try:
+            async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+                resp = await client.get(
+                    settings.search_base_url,
+                    params={"q": query, "format": "rss"},
+                    headers=headers,
+                )
+            break
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            if attempt == 2:
+                raise
+            await asyncio.sleep(0.8 * (attempt + 1))
+    if resp is None or resp.status_code != 200:
+        raise DeepSeekError(f"联网搜索失败（{resp.status_code if resp else '未知'}）")
     return _parse_bing_rss(resp.text, limit)
 
 
