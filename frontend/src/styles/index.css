@@ -412,21 +412,6 @@ a:focus-visible {
   margin-top: 6px;
 }
 
-.balance-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 10px;
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-
-.balance-value {
-  font-variant-numeric: tabular-nums;
-  color: var(--text);
-  font-weight: 500;
-}
-
 .user-row {
   display: flex;
   align-items: center;

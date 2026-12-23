@@ -389,34 +389,6 @@ def test_send_message_requires_ownership(client, auth_headers):
     assert resp.status_code == 404
 
 
-def test_balance_endpoint(client, auth_headers, monkeypatch):
-    async def fake_balance():
-        return {"currency": "CNY", "total_balance": "11.87", "is_available": True}
-
-    monkeypatch.setattr("app.deepseek.get_balance", fake_balance)
-    resp = client.get("/api/balance", headers=auth_headers)
-    assert resp.status_code == 200
-    assert resp.json() == {
-        "currency": "CNY",
-        "total_balance": "11.87",
-        "is_available": True,
-    }
-
-
-def test_balance_endpoint_error_returns_null(client, auth_headers, monkeypatch):
-    async def fake_balance():
-        raise DeepSeekError("bad key")
-
-    monkeypatch.setattr("app.deepseek.get_balance", fake_balance)
-    resp = client.get("/api/balance", headers=auth_headers)
-    assert resp.status_code == 200
-    assert resp.json() is None
-
-
-def test_balance_requires_auth(client):
-    assert client.get("/api/balance").status_code == 401
-
-
 def test_web_search_tool_call_loop(client, auth_headers, monkeypatch):
     calls = []
 
@@ -512,13 +484,3 @@ def test_web_search_without_tool_call_finishes_in_one_round(
     assert len(calls) == 1
     assert not any(e["type"] == "search" for e in events)
     assert events[-1]["message"]["content"] == "直接回答"
-
-
-def test_balance_unsupported_returns_null(client, auth_headers, monkeypatch):
-    async def fake_balance():
-        raise DeepSeekError("模型服务错误（404）")
-
-    monkeypatch.setattr("app.deepseek.get_balance", fake_balance)
-    resp = client.get("/api/balance", headers=auth_headers)
-    assert resp.status_code == 200
-    assert resp.json() is None

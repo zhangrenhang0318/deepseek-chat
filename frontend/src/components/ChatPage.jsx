@@ -26,7 +26,6 @@ export default function ChatPage({ user, onLogout }) {
   const [webSearch, setWebSearch] = useState(false);
   const [model, setModel] = useState('deepseek-flash');
   const [streaming, setStreaming] = useState(false);
-  const [balance, setBalance] = useState(null);
   const [error, setError] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState(null);
@@ -41,13 +40,6 @@ export default function ChatPage({ user, onLogout }) {
     setActiveId(id);
   };
 
-  const refreshBalance = useCallback(() => {
-    api
-      .getBalance()
-      .then(setBalance)
-      .catch(() => setBalance(null));
-  }, []);
-
   const refreshConversations = useCallback(() => {
     api
       .listConversations()
@@ -57,11 +49,10 @@ export default function ChatPage({ user, onLogout }) {
 
   useEffect(() => {
     refreshConversations();
-    refreshBalance();
     return () => {
       abortRef.current?.abort();
     };
-  }, [refreshConversations, refreshBalance]);
+  }, [refreshConversations]);
 
   const stopStreaming = () => {
     if (streamingRef.current) {
@@ -183,7 +174,6 @@ export default function ChatPage({ user, onLogout }) {
       streamingRef.current = false;
       setStreaming(false);
       refreshConversations();
-      refreshBalance();
     }
   };
 
@@ -262,7 +252,6 @@ export default function ChatPage({ user, onLogout }) {
         onNew={newConversation}
         onRename={renameConversation}
         onDelete={(conv) => setPendingDelete(conv)}
-        balance={balance}
         user={user}
         onLogout={onLogout}
         open={sidebarOpen}

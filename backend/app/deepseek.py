@@ -171,22 +171,3 @@ async def web_search(query: str, limit: int = 5) -> list[dict[str, str]]:
     if resp is None or resp.status_code != 200:
         raise DeepSeekError(f"联网搜索失败（{resp.status_code if resp else '未知'}）")
     return _parse_bing_rss(resp.text, limit)
-
-
-async def get_balance() -> dict[str, Any]:
-    settings = get_settings()
-    _, api_key = settings.model_credentials("deepseek-flash")
-    if not api_key:
-        raise DeepSeekError("服务端未配置 API Key")
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.get(_url("/user/balance"), headers=_headers(api_key))
-    if resp.status_code != 200:
-        raise DeepSeekError(_extract_error(resp.status_code, resp.content))
-    data = resp.json()
-    infos = data.get("balance_infos") or []
-    info = infos[0] if infos else {}
-    return {
-        "currency": info.get("currency", "CNY"),
-        "total_balance": str(info.get("total_balance", "0.00")),
-        "is_available": bool(data.get("is_available", False)),
-    }

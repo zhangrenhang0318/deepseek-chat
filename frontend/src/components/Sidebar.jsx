@@ -8,7 +8,6 @@ export default function Sidebar({
   onNew,
   onRename,
   onDelete,
-  balance,
   user,
   onLogout,
   open,
@@ -132,12 +131,6 @@ export default function Sidebar({
         </nav>
 
         <div className="sidebar-footer">
-          <div className="balance-row">
-            <span className="balance-label">余额</span>
-            <span className="balance-value">
-              {balance ? `${balance.currency} ${balance.total_balance}` : '—'}
-            </span>
-          </div>
           <div className="user-row">
             <span className="user-avatar">
               <UserIcon size={14} />

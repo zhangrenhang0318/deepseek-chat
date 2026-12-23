@@ -92,7 +92,6 @@ export const api = {
   renameConversation: (id, title) =>
     request(`/api/conversations/${id}`, { method: 'PATCH', body: { title } }),
   deleteConversation: (id) => request(`/api/conversations/${id}`, { method: 'DELETE' }),
-  getBalance: () => request('/api/balance'),
 };
 
 /**

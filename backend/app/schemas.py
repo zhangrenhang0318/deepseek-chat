@@ -125,8 +125,3 @@ class RegenerateIn(BaseModel):
     thinking: bool = False
     web_search: bool = False
 
-
-class BalanceOut(BaseModel):
-    currency: str
-    total_balance: str
-    is_available: bool = True
