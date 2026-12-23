@@ -11,7 +11,6 @@
 - 联网搜索：模型通过函数调用触发必应检索，回答附参考来源
 - 模型切换：DeepSeek-V4.1-Flash / DeepSeek-V4-Pro
 - 会话管理：会话列表、新建、重命名、删除
-- 侧边栏显示账户余额（上游不支持时显示「—」）
 
 ## 技术栈
 
@@ -19,7 +18,7 @@
 |---|---|
 | 前端 | React 18 + Vite，react-markdown + remark-gfm + rehype-highlight |
 | 后端 | FastAPI + SQLAlchemy 2 + PyMySQL + httpx，PyJWT + bcrypt |
-| 上游模型 | 火山方舟 Ark OpenAI 兼容接口（`DEEPSEEK_BASE_URL` 可切换） |
+| 上游模型 | Flash：火山方舟 Ark 兼容接口；V4 Pro：DeepSeek 官方接口直连 |
 | 数据库 | MySQL 8.0 |
 | 部署 | Docker + Docker Compose（frontend / backend / mysql） |
 
@@ -80,15 +79,13 @@ cd tests/e2e && pnpm install && node run.mjs
 
 | 变量 | 说明 |
 |---|---|
-| `DEEPSEEK_BASE_URL` | 上游兼容接口地址，默认火山方舟 `https://ark.cn-beijing.volces.com/api/v3` |
-| `DEEPSEEK_FLASH_API_KEY` / `DEEPSEEK_FLASH_MODEL` | Flash 模型的 Key 与上游模型名（默认 `deepseek-v4-1-flash-261214`） |
-| `DEEPSEEK_PRO_API_KEY` / `DEEPSEEK_PRO_MODEL` | V4 Pro 模型的 Key 与上游模型名（默认 `deepseek-v4-pro-ga-260813`） |
-| `DEEPSEEK_API_KEY` | 兜底 Key（可选） |
+| `DEEPSEEK_FLASH_BASE_URL` / `DEEPSEEK_FLASH_API_KEY` / `DEEPSEEK_FLASH_MODEL` | Flash 模型（默认火山方舟 `https://ark.cn-beijing.volces.com/api/v3`，模型 `deepseek-v4-1-flash-261214`） |
+| `DEEPSEEK_PRO_BASE_URL` / `DEEPSEEK_PRO_API_KEY` / `DEEPSEEK_PRO_MODEL` | V4 Pro 模型（默认 DeepSeek 官方 `https://api.deepseek.com`，模型 `deepseek-v4-pro`） |
+| `DEEPSEEK_BASE_URL` / `DEEPSEEK_API_KEY` | 通用兜底（可选） |
 | `SEARCH_BASE_URL` | 联网搜索数据源，默认 `https://cn.bing.com/search`（RSS） |
 | `JWT_SECRET` | JWT 签名密钥 |
 | `MYSQL_*` | MySQL 初始化账号、密码、库名 |
 
-> 注意：`deepseek-v4-pro-ga-260813` 需要在火山方舟控制台开通后才能调用，未开通时界面会显示上游返回的错误提示。
 
 ## Gitflow
 

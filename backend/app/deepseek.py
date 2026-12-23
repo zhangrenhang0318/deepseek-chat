@@ -45,8 +45,9 @@ def _headers(api_key: str) -> dict[str, str]:
     }
 
 
-def _url(path: str) -> str:
-    return f"{get_settings().deepseek_base_url.rstrip('/')}{path}"
+def _url(path: str, base_url: str | None = None) -> str:
+    base = base_url if base_url is not None else get_settings().deepseek_base_url
+    return f"{base.rstrip('/')}{path}"
 
 
 def build_payload(
@@ -56,7 +57,7 @@ def build_payload(
     web_search: bool,
 ) -> dict[str, Any]:
     settings = get_settings()
-    upstream_model, _ = settings.model_credentials(model)
+    _, upstream_model, _ = settings.model_credentials(model)
     payload: dict[str, Any] = {
         "model": upstream_model,
         "messages": messages,
@@ -93,7 +94,7 @@ async def stream_chat(
 ) -> AsyncIterator[dict[str, Any]]:
     """调用上游 Chat Completions 流式接口，逐块产出解析后的 JSON。"""
     settings = get_settings()
-    upstream_model, api_key = settings.model_credentials(model)
+    base_url, _, api_key = settings.model_credentials(model)
     if not api_key:
         raise DeepSeekError("服务端未配置该模型的 API Key")
     payload = build_payload(model, messages, thinking, web_search)
@@ -105,7 +106,7 @@ async def stream_chat(
             async with httpx.AsyncClient(timeout=timeout) as client:
                 async with client.stream(
                     "POST",
-                    _url("/chat/completions"),
+                    _url("/chat/completions", base_url),
                     json=payload,
                     headers=_headers(api_key),
                 ) as resp:
@@ -171,22 +172,3 @@ async def web_search(query: str, limit: int = 5) -> list[dict[str, str]]:
     if resp is None or resp.status_code != 200:
         raise DeepSeekError(f"联网搜索失败（{resp.status_code if resp else '未知'}）")
     return _parse_bing_rss(resp.text, limit)
-
-
-async def get_balance() -> dict[str, Any]:
-    settings = get_settings()
-    _, api_key = settings.model_credentials("deepseek-flash")
-    if not api_key:
-        raise DeepSeekError("服务端未配置 API Key")
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.get(_url("/user/balance"), headers=_headers(api_key))
-    if resp.status_code != 200:
-        raise DeepSeekError(_extract_error(resp.status_code, resp.content))
-    data = resp.json()
-    infos = data.get("balance_infos") or []
-    info = infos[0] if infos else {}
-    return {
-        "currency": info.get("currency", "CNY"),
-        "total_balance": str(info.get("total_balance", "0.00")),
-        "is_available": bool(data.get("is_available", False)),
-    }

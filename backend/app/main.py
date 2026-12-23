@@ -9,7 +9,7 @@ from sqlalchemy.exc import OperationalError
 from . import models  # noqa: F401  确保模型注册到 Base.metadata
 from .config import get_settings
 from .database import Base, engine
-from .routers import auth, balance, chat, conversations
+from .routers import auth, chat, conversations
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -47,7 +47,6 @@ app.add_middleware(
 app.include_router(auth.router)
 app.include_router(conversations.router)
 app.include_router(chat.router)
-app.include_router(balance.router)
 
 
 @app.get("/api/health")
